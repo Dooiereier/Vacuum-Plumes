@@ -1,0 +1,39 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 2
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: -1366777262, guid: c37b925f2b4978342b2e0b83a8fa404a, type: 3}
+  m_Name: ModData
+  m_EditorClassIdentifier: 
+  _assemblies:
+  - Vacuum Plumes.dll
+  _author: Dooiereier
+  _description: Rocket exhaust plumes that open into a wide glowing bell in near-vacuum.
+    Set in Settings, Mods, Vacuum Plumes. Crafts never require the mod.
+  _loadPriority: 1000
+  _name: Vacuum Plumes
+  _otherAssets:
+  - {fileID: 4800000, guid: 139f0f8b14a04f02b70feb7ed6055ecc, type: 3}
+  - {fileID: 4800000, guid: e8f8ce45528344ea84aa775750da8230, type: 3}
+  _prefabs: []
+  _steamDescription: 
+  _steamLanguage: English
+  _steamPreviewPath: 
+  _steamTags: 
+  _steamTitle: 
+  _steamVisibility: 0
+  _versionMajor: 0
+  _versionMinor: 1
+  _partCategories: []
+  _parts: []
+  _partStyleExtensions: []
+  _partTextureStyles: []
+  _persistentObjects: []
+  _uiResourceDatabases: []
