@@ -71,12 +71,19 @@ namespace VacuumPlumes
         /// <summary>The coarseness of a plume that covers much of the screen: soft there, and paid for per pixel.</summary>
         public static int WideDivide = 4;
 
+        /// <summary>The same for gas the air blows back into a cloud (Quality): softer still, and the most work per pixel.</summary>
+        public static int CloudDivide = 4;
+
         /// <summary>The same once its engines are off: only old, wide gas is left.</summary>
         public static int LeftoverDivide = 8;
 
         /// <summary>Share of the screen above which a plume counts as covering much of it, and below which no longer.</summary>
         private const float WideFrom = 0.3f;
         private const float WideUntil = 0.2f;
+
+        /// <summary>An eighth of the screen only suits gas at least this wide in view (share of the screen's height), and until it is this narrow: otherwise its billows blur.</summary>
+        private const float BroadFrom = 0.2f;
+        private const float BroadUntil = 0.15f;
 
         /// <summary>From this long (s) after its engines stopped, a plume counts as covering much of the screen at this part of WideFrom, and is a little coarse from SmallShare of the screen.</summary>
         private const float LeftoverAge = 5f;
@@ -1610,7 +1617,12 @@ namespace VacuumPlumes
             // sharp, and costs little.
             var share = this.ShareOfScreen(camera);
             var old = !this.Group.Burning && (this._rings.Count == 0 || this._rings[0].Age > LeftoverAge);
-            var most = this.Group.Burning ? WideDivide : LeftoverDivide;
+            var most = !this.Group.Burning ? LeftoverDivide : (this._pieces.Eddies.Drawn ? CloudDivide : WideDivide);
+            if (most > WideDivide && this.WidthInView(camera) < (this._divide >= most ? BroadUntil : BroadFrom))
+            {
+                most = WideDivide;
+            }
+
             var edge = this._divide >= most ? WideUntil / WideFrom : 1f;
             if (share > WideFrom * edge * (old ? LeftoverShare : 1f))
             {
@@ -1624,6 +1636,33 @@ namespace VacuumPlumes
 
             this._divideFrame = Time.frameCount;
             return this._divide;
+        }
+
+        /// <summary>
+        /// The widest gas whose middle is in view, as a share of the screen's height; 1 if there is none (the camera is in or
+        /// beside it). Gas right next to the camera makes the box of ShareOfScreen large while all that shows is thin.
+        /// </summary>
+        private float WidthInView(Camera camera)
+        {
+            var view = camera.worldToCameraMatrix * this.Renderer.localToWorldMatrix;
+            var projection = camera.projectionMatrix;
+            var widest = -1f;
+            foreach (var ring in this._chain)
+            {
+                var at = view.MultiplyPoint3x4(ring.Position);
+                var radius = ring.DrawRadius;
+                if (at.sqrMagnitude < radius * radius)
+                {
+                    return 1f;
+                }
+
+                if (at.z < 0f && Mathf.Abs(at.x * projection.m00) <= -at.z && Mathf.Abs(at.y * projection.m11) <= -at.z)
+                {
+                    widest = Mathf.Max(widest, projection.m11 * radius / -at.z);
+                }
+            }
+
+            return widest < 0f ? 1f : widest;
         }
 
         /// <summary>Roughly how much of the screen the plume covers (0 to 1): the box around its rings.</summary>

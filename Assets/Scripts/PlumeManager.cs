@@ -505,9 +505,11 @@ namespace VacuumPlumes
             EnginePlume.TotalSteps = quality == PlumeQuality.Low ? 12f : (quality == PlumeQuality.High ? 32f : 20f);
 
             // Low resolution: Low a quarter of the screen's width and height, Medium the same with twice
-            // the samples, High half with twice the samples (Design-low-resolution.md).
+            // the samples, High half with twice the samples (Design-low-resolution.md). Large on screen: a
+            // quarter, a blown-back cloud an eighth except on High.
             var lowRes = settings.LowResolution.Value;
             EnginePlume.LowResDivide = !lowRes ? 0 : (quality == PlumeQuality.High ? 2 : 4);
+            EnginePlume.CloudDivide = quality == PlumeQuality.High ? 4 : 8;
             EnginePlume.LowResFine = quality == PlumeQuality.Low ? 1f : 2f;
             if (lowRes)
             {

@@ -238,7 +238,7 @@ namespace Assets.Scripts
                 .SetDefault(0f);
 
             this.Quality = this.CreateEnum<PlumeQuality>("Quality", "Quality")
-                .SetDescription("Samples per pixel through each plume (Low 12, Medium 20, High 32) and rings kept (96, 160, 256). Higher is smoother and costs more graphics time.")
+                .SetDescription("How finely the plumes are drawn, and rings kept (Low 96, Medium 160, High 256). With Low Resolution on: Low and Medium at a quarter of the screen's width and height (Medium with twice the samples) and large clouds of blown-back gas at an eighth; High at half, and at a quarter when large. Off: 12, 20 or 32 samples per pixel. Higher is sharper and costs more graphics time.")
                 .SetDefault(PlumeQuality.Medium);
 
             this.DebugLogging = this.CreateBool("Debug Logging", "DebugLogging")
