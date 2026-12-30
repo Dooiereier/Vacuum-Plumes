@@ -40,6 +40,11 @@ namespace VacuumPlumes
         public Vector3 ToSun;
         public Vector3 PlanetCentre;
         public float PlanetRadius;
+
+        /// <summary>Colours of low sunlight (0..2), and the planet's air for them: scale height (m), density at the ground (PlumeDusk).</summary>
+        public float DuskColours;
+        public float AirHeight;
+        public float AirGround;
     }
 
     /// <summary>
@@ -81,6 +86,9 @@ namespace VacuumPlumes
         private const float WideFrom = 0.3f;
         private const float WideUntil = 0.2f;
 
+        /// <summary>A blown-back cloud costs the most, and its billows are large: coarser from this part of WideFrom on.</summary>
+        private const float CloudShare = 0.15f;
+
         /// <summary>An eighth of the screen only suits gas at least this wide in view (share of the screen's height), and until it is this narrow: otherwise its billows blur.</summary>
         private const float BroadFrom = 0.2f;
         private const float BroadUntil = 0.15f;
@@ -96,6 +104,14 @@ namespace VacuumPlumes
         /// </summary>
         private const float EngineGlow = 0.5f;
         private const float EngineGlowTime = 1f;
+
+        /// <summary>
+        /// In the planet's shadow the flame also lights the smoke around it: half as bright this far (m) from the engine, and falling
+        /// with the square of the distance; gone this long (s) after shutdown. Gas the wind holds near the craft stays in sight by it.
+        /// </summary>
+        private const float FlameReach = 3000f;
+        private const float FlameGone = 0.5f;
+        private float _flame;
 
         /// <summary>Gas fainter than this (before sunlight) is dropped from the old end of the plume.</summary>
         private const float FaintLight = 0.003f;
@@ -341,6 +357,7 @@ namespace VacuumPlumes
                 ring.Velocity += velocity;
             }
 
+            this._airVelocity += velocity;
             this._pieces.Eddies.Shift(position);
             this.Group.Shift(position, velocity);
         }
@@ -359,6 +376,7 @@ namespace VacuumPlumes
             this._entry.Step(dt, this.Group, frame);
 
             // Close View counts from the engines; once they no longer exist it goes away gradually.
+            this._flame = Mathf.MoveTowards(this._flame, this.Burning ? 1f : 0f, dt / FlameGone);
             this._engineGone = this.Orphaned ? Mathf.MoveTowards(this._engineGone, 1f, dt / EngineGoneTime) : 0f;
             this._lowTrail = frame.LowTrail;
 
@@ -395,7 +413,7 @@ namespace VacuumPlumes
                 Advance(ring, dt, frame.AirVelocity, (float)frame.Density, nozzleVelocity);
                 var relative = ring.Velocity - frame.AirVelocity;
 
-                if (ring.SettledFor < 0f && ring.Radius > 0.9f * ring.Limit && relative.magnitude < 0.05f * ring.ExhaustSpeed)
+                if (ring.SettledFor < 0f && ring.Radius > 0.9f * Widest(ring, relative.magnitude) && relative.magnitude < 0.05f * ring.ExhaustSpeed)
                 {
                     ring.SettledFor = 0f;
                 }
@@ -445,12 +463,12 @@ namespace VacuumPlumes
             this.Thin(frame.MaxRings);
             if (this._rings.Count > 0)
             {
-                this._pieces.Eddies.Step(dt, frame.Turbulence, this.Burning, this._rings[0].Limit, (float)frame.Density, this.Group.Position, frame.AirVelocity, frame.AirVelocity - this.Group.Velocity);
+                this._pieces.Eddies.Step(dt, frame.Turbulence, this.Burning && (this._rings[0].Toward > BlownFrom || this._rings[0].Mixing > 0f), this._rings[0].Toward > BlownFull, Mathf.Max(this._rings[0].Limit * (this._rings[0].Toward > BlownFrom ? 1f : TrailBillows), this._rings[0].Swollen), this.Group.Position, frame.AirVelocity, frame.AirVelocity - this.Group.Velocity);
             }
         }
 
         /// <summary>Sets the ring's light: thinner as it spreads, in the planet's shadow dark; false once it has faded out (past Trail Time lower down, end of Fade Time, or after settling).</summary>
-        private static bool Shine(PlumeRing ring, in PlumeFrame frame)
+        private bool Shine(PlumeRing ring, in PlumeFrame frame)
         {
             // Lower down, where the air keeps the plume small, the gas fades by age: from half of
             // Trail Time, gone at Trail Time (in seconds, so the trail's length doesn't depend on
@@ -470,7 +488,15 @@ namespace VacuumPlumes
             // plume grows to kilometres, it hangs there up to Fade Time.
             var settledTime = Mathf.Lerp(trailTime, Mathf.Max(frame.FadeTime, trailTime), Growth(ring.MaxRadius));
             var settledFade = ring.SettledFor < 0f ? 1f : 1f - Mathf.Clamp01(ring.SettledFor / settledTime);
-            var lit = Mathf.Max(Sunlit(ring.Position, ring.Radius, frame), EngineGlow * Mathf.Exp(-ring.Age / EngineGlowTime));
+            var sun = Sunlit(ring.Position, ring.Radius, frame);
+            if (PlumeDusk.Works(frame))
+            {
+                sun = Mathf.Lerp(sun, PlumeDusk.Light(ring.Position, frame), Mathf.Min(frame.DuskColours, 1f));
+            }
+
+            var flame = EngineGlow * Mathf.Max(Mathf.Exp(-ring.Age / EngineGlowTime), this._flame / (1f + ((ring.Position - this.Group.Position).sqrMagnitude / (FlameReach * FlameReach))));
+            var lit = Mathf.Max(sun, flame);
+            ring.SunShare = Mathf.Clamp01(sun / Mathf.Max(sun + (flame * flame), 1e-4f));
             // Brightness before sunlight, for the faint cutoff (gas in the planet's shadow stays).
             var fade = ageFade * settledFade * bulb;
             var unlit = ring.BaseLight * frame.Brightness * size * fade;
@@ -584,6 +610,7 @@ namespace VacuumPlumes
                 older.Smoke = Mathf.Max(older.Smoke, newer.Smoke);
                 older.MaxRadius = Mathf.Max(older.MaxRadius, newer.MaxRadius);
                 older.Limit = Mathf.Max(older.Limit, newer.Limit);
+                older.Swollen = Mathf.Max(older.Swollen, newer.Swollen);
                 older.Travelled = Mathf.Max(older.Travelled, newer.Travelled);
                 // Brighter where gas piles up, but spread through a thick front in reality: at most
                 // three times a single fresh ring (each ring remembers its light at release, so
@@ -663,6 +690,7 @@ namespace VacuumPlumes
                 {
                     var wider = Mathf.Sqrt(thrust / Mathf.Max(older.Thrust, 1f));
                     older.Limit = Mathf.Min(older.Limit * wider, frame.MaxSize);
+                    older.Swollen = Mathf.Min(older.Swollen * wider, frame.MaxSize);
                     older.MaxRadius = Mathf.Min(older.MaxRadius * wider, frame.MaxSize);
                     older.Thrust = thrust;
                 }
@@ -711,6 +739,9 @@ namespace VacuumPlumes
             ring.Toward = Vector3.Dot(back, wind.normalized);
             ring.Facing = Mathf.Clamp01(ring.Toward);
             ring.Downwind = -wind.normalized;
+            Swelling(ring, flow, wind.magnitude, (ring.Velocity - frame.AirVelocity).magnitude, frame.Pressure);
+            ring.Turbulent = PlumeEddies.TurbulentAt((float)frame.Density, wind.magnitude, ring.Limit);
+            ring.Mixing = PlumeEddies.MixingAt((float)frame.Density, wind.magnitude, ring.Limit);
             this._releaseMass = ring.Mass;
             ring.Side = this.Group.Side;
             ring.SettledFor = -1f;
@@ -852,9 +883,9 @@ namespace VacuumPlumes
         /// Rebuilds the mesh: one box per pair of neighbouring rings (plus the nozzle while burning),
         /// each carrying both rings and the planes halfway to its neighbours for the shader.
         /// crafts: every craft around, of which those in this plume are drawn half in its gas; own: the
-        /// craft whose engines make it.
+        /// craft whose engines make it; clouds: the blown-back clouds around (FindClouds), which take up a trailing plume inside them.
         /// </summary>
-        public void BuildMesh(bool visible, float now, List<PlumeCraft> crafts = null, object own = null)
+        public void BuildMesh(bool visible, float now, List<PlumeCraft> crafts = null, object own = null, List<PlumeCloud> clouds = null)
         {
             this._chain.Clear();
             this.Group.Refresh(0f);
@@ -872,9 +903,17 @@ namespace VacuumPlumes
                 this._nozzle.Fire = this._entry.Amount;
                 this._nozzle.Wake = this._entry.Wake;
                 this._nozzle.Fading = this._rings.Count > 0 ? this._rings[0].Fading : 0f;
+                this._nozzle.SunShare = this._rings.Count > 0 ? this._rings[0].SunShare : 1f;
                 this._nozzle.Facing = this._rings.Count > 0 ? this._rings[0].Facing : 0f;
-                this._nozzle.Toward = this._rings.Count > 0 ? this._rings[0].Toward : -1f;
-                this._nozzle.Downwind = this._rings.Count > 0 ? this._rings[0].Downwind : Vector3.zero;
+                if (this._rings.Count > 0)
+                {
+                    this._nozzle.BlownAs(this._rings[0]);
+                }
+                else
+                {
+                    this._nozzle.Toward = -1f;
+                }
+
                 this.EaseWidest(now);
                 this._nozzle.Travelled = 0f;
                 this._nozzle.Side = this.Group.Side;
@@ -969,6 +1008,7 @@ namespace VacuumPlumes
                 ring.DrawSmoke = 0.5f * (ring.Smoke + Mathf.Lerp(previous.Smoke, next.Smoke, f));
             }
 
+            this.Dissolve(clouds);
             this.BlownBack();
             this.Jellyfish();
             this._entry.Build(this.Group, visible);
@@ -1074,6 +1114,70 @@ namespace VacuumPlumes
         private readonly List<PlumeRing> _ahead = new List<PlumeRing>();
         private readonly List<PlumeRing> _shaped = new List<PlumeRing>();
 
+        /// <summary>Adds this plume's clouds blown back by the wind, one per burn, for the others (Dissolve). Once per frame, before any plume is built.</summary>
+        public void FindClouds(List<PlumeCloud> clouds)
+        {
+            var used = 0;
+            var burn = 0;
+            for (var i = 0; i < this._rings.Count; i++)
+            {
+                var ring = this._rings[i];
+                var share = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(BlownFrom, BlownFull, ring.Toward));
+                if (share > 0f && Drifting(ring, (ring.Velocity - this._airVelocity).magnitude) > 0f)
+                {
+                    if (used == 0 || ring.Burn != burn)
+                    {
+                        burn = ring.Burn;
+                        if (used == this._blown.Count)
+                        {
+                            this._blown.Add(new PlumeCloud());
+                        }
+
+                        this._blown[used].Clear();
+                        clouds.Add(this._blown[used]);
+                        used++;
+                    }
+
+                    this._blown[used - 1].Add(ring.Downwind, ring.Position, ring.Radius, share * ring.Light);
+                }
+            }
+        }
+
+        private readonly List<PlumeCloud> _blown = new List<PlumeCloud>();
+
+        /// <summary>How far from its engine (in widths the wind allows it) a plume can be taken up: beside the engine it always shows.</summary>
+        private const float DissolveFrom = 0.3f;
+        private const float DissolveFull = 1.2f;
+
+        /// <summary>A trailing plume that runs into another craft's blown-back cloud is torn apart there: its gas is part of that cloud from then on.</summary>
+        private void Dissolve(List<PlumeCloud> clouds)
+        {
+            if (clouds == null)
+            {
+                return;
+            }
+
+            foreach (var cloud in clouds)
+            {
+                if (this._blown.Contains(cloud))
+                {
+                    continue;
+                }
+
+                foreach (var ring in this._chain)
+                {
+                    var trailing = 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(BlownFrom, BlownFull, ring.Toward));
+                    var away = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(DissolveFrom, DissolveFull, ring.Travelled / Mathf.Max(ring.Limit, 1f)));
+                    if (trailing * away > 0f)
+                    {
+                        var left = 1f - (trailing * away * cloud.Holds(ring.Position, ring.DrawLight));
+                        ring.DrawLight *= left;
+                        ring.DrawSmoke *= left;
+                    }
+                }
+            }
+        }
+
         /// <summary>The rounded front of a cloud blown back by the wind reaches this many of its radii ahead of where the jet turns.</summary>
         private const float CloudNose = 0.6f;
 
@@ -1092,6 +1196,10 @@ namespace VacuumPlumes
         /// <summary>Slices at the cloud's front, in its radii down the wind, and over how many radii each way its middle line and width are averaged.</summary>
         private static readonly float[] CloudSteps = { 0f, 0.15f, 0.3f, 0.45f, 0.65f, 0.9f, 1.2f, 1.6f, 2f };
         private const float CloudSmooth = 1.2f;
+
+        /// <summary>Where the pieces of a bent front meet (which of CloudSteps), and the cosine of the bend from which on.</summary>
+        private static readonly int[] CloudJoints = { 2, 5, 8 };
+        private const float CloudBent = 0.99f;
         private readonly List<PlumeRing> _cloud = new List<PlumeRing>();
         private int _cloudUsed;
 
@@ -1105,14 +1213,26 @@ namespace VacuumPlumes
         private void BlownBack()
         {
             this._cloudUsed = 0;
+            this._runs = 0;
             this._pieces.Eddies.Drawn = false;
+            this._pieces.Eddies.Cloud = false;
             var any = false;
-            for (var i = 0; i < this._chain.Count; i++)
+            foreach (var ring in this._chain)
             {
-                var ring = this._chain[i];
                 ring.Blown = 0f;
+                ring.Soft = 0f;
+                ring.Joint = 0;
                 ring.Ahead = false;
-                any |= (i == 0 || this._chain[i - 1].Burn != ring.Burn) && ring.Toward > BlownFrom;
+                ring.Cloudy = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(BlownFrom, BlownFull, ring.Toward));
+                ring.Mixed = Mix(ring) * this._pieces.Eddies.Setting;
+                this._pieces.Eddies.Drawn |= ring.Mixed > 0.02f;
+                if (ring.Mixed > 0f)
+                {
+                    ring.DrawRadius *= Wider(ring);
+                }
+
+                ring.Churn = ring.Cloudy > 0f || ring.Mixed > 0f ? Churned(ring) : Vector3.zero;
+                any |= ring.Cloudy > 0f;
             }
 
             if (!any)
@@ -1120,6 +1240,8 @@ namespace VacuumPlumes
                 return;
             }
 
+            // By the gas's own release, not by what the craft does now: when a boostback turns into flying back, the cloud stays
+            // a cloud and only the gas released from then on trails. Gas released in between is partly in both.
             this._shaped.Clear();
             for (var start = 0; start < this._chain.Count;)
             {
@@ -1129,41 +1251,151 @@ namespace VacuumPlumes
                     end++;
                 }
 
-                var share = end - start < 3 ? 0f : Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(BlownFrom, BlownFull, this._chain[start].Toward));
-                if (share > 0f)
+                var cloud = this.NextRun(start, end, true, out var cloudEnd);
+                var trail = this.NextRun(start, end, false, out var trailEnd);
+                while (cloud < end || trail < end)
                 {
-                    this.BlowBurn(start, end, share);
-                }
-
-                if (share < 1f)
-                {
-                    for (var i = start; i < end; i++)
+                    if (cloud <= trail)
                     {
-                        this._chain[i].DrawLight *= 1f - share;
-                        this._chain[i].DrawSmoke *= 1f - share;
-                        this._shaped.Add(this._chain[i]);
+                        // One ring more each way: its light goes to nothing there.
+                        var from = Mathf.Max(cloud - 1, start);
+                        var to = Mathf.Min(cloudEnd + 1, end);
+                        if (to - from >= 3)
+                        {
+                            this.BlowBurn(from, to);
+                        }
+                        else
+                        {
+                            for (var i = cloud; i < cloudEnd; i++)
+                            {
+                                this._chain[i].Cloudy = 0f;
+                            }
+                        }
+
+                        cloud = this.NextRun(cloudEnd, end, true, out cloudEnd);
+                    }
+                    else
+                    {
+                        // Gas that trailed before the cloud is a plume apart from the gas that trails now.
+                        var apart = trail > start;
+                        this._runs += apart ? 1 : 0;
+                        for (var i = trail; i < Mathf.Min(trailEnd + 1, end); i++)
+                        {
+                            var ring = this._chain[i];
+                            if (apart)
+                            {
+                                ring = this.Drawn(ring);
+                                ring.Burn = -1 - (2 * this._runs);
+                                ring.DrawLight *= 1f - ring.Cloudy;
+                                ring.DrawSmoke *= 1f - ring.Cloudy;
+                                ring.Soften();
+                            }
+
+                            this._shaped.Add(ring);
+                        }
+
+                        trail = this.NextRun(trailEnd, end, false, out trailEnd);
                     }
                 }
 
                 start = end;
             }
 
+            foreach (var ring in this._chain)
+            {
+                ring.DrawLight *= 1f - ring.Cloudy;
+                ring.DrawSmoke *= 1f - ring.Cloudy;
+                ring.Soften();
+            }
+
             this._chain.Clear();
             this._chain.AddRange(this._shaped);
         }
 
-        /// <summary>From where to where (Toward) the exhaust counts as blown back: about 45 to 60 degrees off trailing.</summary>
-        private const float BlownFrom = -0.7f;
-        private const float BlownFull = -0.5f;
+        /// <summary>The next rings (from, until runEnd) with any of their gas in a cloud, or any trailing; end: none.</summary>
+        private int NextRun(int from, int end, bool cloud, out int runEnd)
+        {
+            while (from < end && !In(this._chain[from]))
+            {
+                from++;
+            }
+
+            runEnd = from;
+            while (runEnd < end && In(this._chain[runEnd]))
+            {
+                runEnd++;
+            }
+
+            return from;
+
+            bool In(PlumeRing ring) => cloud ? ring.Cloudy > 0f : ring.Cloudy < 1f;
+        }
+
+        /// <summary>
+        /// Where the plume's edge meets the air rushing past, the two mix, in a layer that starts at the engine and grows downstream
+        /// until it has eaten through the whole plume: from this many of its widest radii behind the engine to that many.
+        /// </summary>
+        private const float MixFrom = 1.5f;
+        private const float MixFull = 300f;
+        private const float MixMost = 0.8f;
+
+        /// <summary>The billows in a trailing plume are this many times as large for its width as in a cloud: they had the whole way downstream to grow.</summary>
+        private const float TrailBillows = 2.8f;
+
+        /// <summary>Mixing with air makes it wider the further downstream, up to this many times (its light is spread over that width: more see-through).</summary>
+        private const float WidenMost = 2.6f;
+        private const float WidenFull = 700f;
+
+        private static float Wider(PlumeRing ring)
+        {
+            var far = Mathf.Max(ring.Travelled, 0f) / Mathf.Max(ring.Limit, 1f);
+            var part = Mathf.Clamp01(Mathf.InverseLerp(Mathf.Log(0.25f * MixFull), Mathf.Log(WidenFull), Mathf.Log(Mathf.Max(far, 1e-3f))));
+            return 1f + ((WidenMost - 1f) * ring.Mixing * part * part * (3f - (2f * part)));
+        }
+
+        private static float Mix(PlumeRing ring)
+        {
+            if (ring.Mixing <= 0f)
+            {
+                return 0f;
+            }
+
+            var far = Mathf.Max(ring.Travelled, 0f) / Mathf.Max(ring.Limit, 1f);
+            return MixMost * ring.Mixing * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(Mathf.Log(MixFrom), Mathf.Log(MixFull), Mathf.Log(Mathf.Max(far, 1e-3f))));
+        }
+
+        /// <summary>How many jets and clouds this frame: each a plume of its own.</summary>
+        private int _runs;
+
+        /// <summary>
+        /// The billows' two layers slide past each other this fast (share of the wind) right behind the engine, and slower and slower as the gas
+        /// is left behind: at half the speed once the wind has carried it this many of its widest radii.
+        /// </summary>
+        private const float ChurnSpeed = 0.15f;
+        private const float ChurnSlows = 2f;
+
+        private static Vector3 Churned(PlumeRing ring)
+        {
+            var wind = Mathf.Max(ring.Headwind, 1f);
+            var time = ChurnSlows * Mathf.Max(ring.Swollen, ring.Limit, 1f) / wind;
+            var way = ring.Downwind;
+            var aside = Vector3.Cross(way, Mathf.Abs(way.y) < 0.9f ? Vector3.up : Vector3.right).normalized;
+            return ((0.5f * way) + (0.87f * aside)) * (ChurnSpeed * wind * time * Mathf.Log(1f + (Mathf.Max(ring.Age, 0f) / time)));
+        }
+
+        /// <summary>From where to where (Toward) the exhaust counts as blown back: about 37 to 70 degrees off trailing.</summary>
+        private const float BlownFrom = -0.8f;
+        private const float BlownFull = -0.35f;
 
         /// <summary>The jet becomes the cloud where it is this share of the full width.</summary>
         private const float CloudFrom = 0.35f;
 
-        /// <summary>One burn's rings (start to end) as a jet and a cloud into _shaped, with this share of their light.</summary>
-        private void BlowBurn(int start, int end, float share)
+        /// <summary>One burn's rings (start to end) as a jet and a cloud into _shaped, with the part of their light that is in it.</summary>
+        private void BlowBurn(int start, int end)
         {
+            this._runs++;
             var first = this._chain[start];
-            var axis = first.Downwind;
+            var axis = this.Along(start, end);
 
             // Behind a burning ball the gas is as wide as the ball (growing with it as it lights), and nothing of it shows ahead of the fire.
             var fire = first.Fire;
@@ -1184,7 +1416,7 @@ namespace VacuumPlumes
                 }
             }
 
-            at = Mathf.Min(Mathf.Max(at, this.Turn(start, end, axis)), end - start - 2);
+            at = Mathf.Min(Mathf.Max(at, this.Turn(start, end, first.Downwind)), end - start - 2);
             var from = this._shaped.Count;
             var whole = Mathf.FloorToInt(at);
             var head = this.Drawn(this._chain[start + whole]);
@@ -1198,15 +1430,16 @@ namespace VacuumPlumes
                 for (var i = start; i <= next; i++)
                 {
                     var jet = this.Drawn(i < next ? this._chain[i] : head);
+                    jet.Mixed = 0f;
                     var gone = i < next ? Mathf.Clamp01((jet.Position - first.Position).magnitude / length) : 1f;
                     jet.Position = first.Position + (way * (gone * length));
-                    jet.DrawLight *= share * (1f - fire) * (1f - Mathf.SmoothStep(0f, 1f, gone));
+                    jet.DrawLight *= jet.Cloudy * (1f - fire) * (1f - Mathf.SmoothStep(0f, 1f, gone));
 
                     // Inside the cloud nothing holds it in a shell: it thins from the middle outwards. With a
                     // shell it showed as a hard cone in the soft cloud, sticking out through its front.
                     jet.Fading = 1f;
-                    jet.DrawSmoke *= share * (1f - Mathf.SmoothStep(0f, 1f, gone));
-                    jet.Burn = -1 - (2 * first.Burn);
+                    jet.DrawSmoke *= jet.Cloudy * (1f - Mathf.SmoothStep(0f, 1f, gone));
+                    jet.Burn = -1 - (2 * this._runs);
                     jet.Blown = 1f;
                     this._shaped.Add(jet);
                 }
@@ -1233,8 +1466,6 @@ namespace VacuumPlumes
             // places stand in for it there, and the rings themselves go on from where they end.
             var last = this._down[this._down.Count - 1];
             var size = Mathf.Max(head.DrawRadius, 1f);
-            var eddies = this._pieces.Eddies.Strength;
-            this._pieces.Eddies.Drawn |= eddies > 0f;
             var k = 0;
             foreach (var place in CloudSteps)
             {
@@ -1271,9 +1502,12 @@ namespace VacuumPlumes
 
             void AddCloud(PlumeRing ring, int near, float along)
             {
-                if (eddies > 0f)
+                ring.Mixed = 0f;
+                if (ring.Turbulent > 0f)
                 {
-                    ring.Roughness = -eddies * Mathf.Lerp(EddyFront, 1f, along / (EddyGrow * size));
+                    this._pieces.Eddies.Drawn = true;
+                    this._pieces.Eddies.Cloud = true;
+                    ring.Roughness = -ring.Turbulent * Mathf.Lerp(EddyFront, 1f, along / (EddyGrow * size));
                 }
 
                 var caps = 1f - Mathf.InverseLerp(last - ring.DrawRadius, last, along);
@@ -1281,7 +1515,7 @@ namespace VacuumPlumes
                 ring.Position = origin + (axis * along) + (Vector3)mean;
                 ring.DrawRadius = Mathf.Lerp(ring.DrawRadius, mean.w, caps);
                 ring.CoreRadius = ring.DrawRadius;
-                ring.DrawLight *= share;
+                ring.DrawLight *= ring.Cloudy;
                 if (fire > 0f)
                 {
                     ring.DrawRadius *= wake;
@@ -1290,11 +1524,27 @@ namespace VacuumPlumes
                     ring.DrawLight *= Mathf.Lerp(1f, Mathf.SmoothStep(0f, 1f, behind), fire);
                 }
 
-                ring.DrawSmoke *= share;
-                ring.Burn = -2 - (2 * first.Burn);
+                ring.DrawSmoke *= ring.Cloudy;
+                ring.Burn = -2 - (2 * this._runs);
                 ring.Blown = 1f;
                 ring.Beam = 0f;
                 this._shaped.Add(ring);
+            }
+
+            // Bent near its front: its pieces meet at places fixed to the front, which move along smoothly. Found by the angle
+            // from ring to ring they hopped from one to the next, and what lies beside the bend with them.
+            var steps = Mathf.Min(this._shaped.Count - from, CloudSteps.Length) - 1;
+            if (steps >= CloudJoints[CloudJoints.Length - 1])
+            {
+                var ahead = (this._shaped[from + 1].Position - this._shaped[from].Position).normalized;
+                var behind = (this._shaped[from + steps].Position - this._shaped[from + steps - 1].Position).normalized;
+                if (Vector3.Dot(ahead, behind) < CloudBent)
+                {
+                    for (var i = 0; i <= steps; i++)
+                    {
+                        this._shaped[from + i].Joint = System.Array.IndexOf(CloudJoints, i) >= 0 ? 2 : 1;
+                    }
+                }
             }
 
             // Its rounded front, where the wind meets it, in line with the gas behind it (no kink).
@@ -1303,6 +1553,7 @@ namespace VacuumPlumes
             {
                 var part = i == CloudNoseRings - 1 ? 0.999f : Mathf.Max((float)i / CloudNoseRings, 0.02f);
                 var ring = this.Drawn(head);
+                ring.Joint = Mathf.Min(head.Joint, 1);
                 ring.Position = head.Position - (onward * (CloudNose * head.DrawRadius * (1f - (part * part))));
                 ring.DrawRadius = head.DrawRadius * part;
                 ring.CoreRadius = 0f;
@@ -1313,6 +1564,28 @@ namespace VacuumPlumes
                 this._shaped.Insert(from + i, ring);
             }
         }
+
+        /// <summary>
+        /// The way a cloud lies: down the wind its gas met at release, averaged over its fresher part. In steady flight that is the wind now; a
+        /// craft that turns back has its older gas still along its earlier way, and along the wind of now that would lie in a sharp kink.
+        /// </summary>
+        private Vector3 Along(int start, int end)
+        {
+            var first = this._chain[start];
+            var time = AlongRadii * Mathf.Max(first.Swollen, first.Limit, 1f) / Mathf.Max(first.Headwind, 1f);
+            var sum = 1e-3f * time * first.Downwind;
+            for (var i = start + 1; i < end; i++)
+            {
+                var a = this._chain[i - 1];
+                var b = this._chain[i];
+                sum += Mathf.Max(b.Age - a.Age, 0f) * Mathf.Exp(-(b.Age - first.Age) / time) * (a.Downwind + b.Downwind);
+            }
+
+            return sum.sqrMagnitude > 1e-12f ? sum.normalized : first.Downwind;
+        }
+
+        /// <summary>...over about as long as the wind takes for this many of its widest radii.</summary>
+        private const float AlongRadii = 4f;
 
         /// <summary>The burn's farthest point upwind, as a place in it (2.5: halfway its third and fourth ring): a parabola through the farthest ring and its neighbours.</summary>
         private float Turn(int start, int end, Vector3 axis)
@@ -1358,6 +1631,10 @@ namespace VacuumPlumes
             ring.Age = Mathf.Lerp(a.Age, b.Age, part);
             ring.ReleaseTime = Mathf.Lerp(a.ReleaseTime, b.ReleaseTime, part);
             ring.Travelled = Mathf.Lerp(a.Travelled, b.Travelled, part);
+            ring.Cloudy = Mathf.Lerp(a.Cloudy, b.Cloudy, part);
+            ring.Turbulent = Mathf.Lerp(a.Turbulent, b.Turbulent, part);
+            ring.Churn = Vector3.Lerp(a.Churn, b.Churn, part);
+            ring.SunShare = Mathf.Lerp(a.SunShare, b.SunShare, part);
         }
 
         /// <summary>The cloud's middle line: how far aside (xyz) and how wide (w), and how far down the wind that is, increasing.</summary>
@@ -1428,8 +1705,16 @@ namespace VacuumPlumes
             ring.Softness = like.Softness;
             ring.Beam = like.Beam;
             ring.Fading = like.Fading;
+            ring.SunShare = like.SunShare;
             ring.Facing = like.Facing;
             ring.Blown = like.Blown;
+            ring.Toward = like.Toward;
+            ring.Soft = like.Soft;
+            ring.Joint = like.Joint;
+            ring.Cloudy = like.Cloudy;
+            ring.Turbulent = like.Turbulent;
+            ring.Mixed = like.Mixed;
+            ring.Churn = like.Churn;
             ring.MaxRadius = like.MaxRadius;
             ring.Limit = like.Limit;
             ring.Share = like.Share;
@@ -1624,7 +1909,8 @@ namespace VacuumPlumes
             }
 
             var edge = this._divide >= most ? WideUntil / WideFrom : 1f;
-            if (share > WideFrom * edge * (old ? LeftoverShare : 1f))
+            var cloud = this.Group.Burning && most > WideDivide ? CloudShare : 1f;
+            if (share > WideFrom * edge * cloud * (old ? LeftoverShare : 1f))
             {
                 this._divide = Mathf.Max(own, most);
             }
@@ -1717,7 +2003,7 @@ namespace VacuumPlumes
             var k = 0;
             for (var i = 0; i < Steps && k < NearSteps.Length; i++)
             {
-                var nextRadius = Widen(radius, newest.Limit, newest.RadialSpeed, newest.Thrust, this._density, dt);
+                var nextRadius = Widen(newest, radius, (velocity - air).magnitude, this._density, dt);
                 var relative = velocity - air;
                 relative = Brake(relative, velocity, ref mass, newest.Length, newest.Facing, radius, nextRadius, this._density, dt);
                 var nextVelocity = air + relative;
@@ -1742,7 +2028,9 @@ namespace VacuumPlumes
                     near.Softness = newest.Softness;
                     near.Beam = newest.Beam;
                     near.Fading = newest.Fading;
+                    near.SunShare = newest.SunShare;
                     near.Facing = newest.Facing;
+                    near.BlownAs(newest);
                     near.MaxRadius = this._nozzle.MaxRadius;
                     near.Limit = this._nozzle.Limit;
                     near.Travelled = (near.Position - this._nozzle.Position).magnitude;
@@ -1826,6 +2114,55 @@ namespace VacuumPlumes
         }
 
         /// <summary>
+        /// Gas blown back by the wind keeps swelling after the wind has stopped it: along the craft's way through the air it leaves
+        /// its energy (seen from the air: its speed there) in every metre, and pushes the air aside as a blast wave around a line
+        /// does, until still air's pressure holds it: energy per metre = SwollenHold × π × radius² × pressure (2.5: 1/(γ − 1)).
+        /// </summary>
+        private static void Swelling(PlumeRing ring, float flow, float wind, float through, double pressure)
+        {
+            var along = Mathf.Max(wind, 1f);
+            var energy = 0.5f * flow * through * through / along;
+            var blown = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(BlownFrom, BlownFull, ring.Toward));
+            var most = pressure > 0 ? (float)System.Math.Min(System.Math.Sqrt(energy / (SwollenHold * System.Math.PI * pressure)), ring.MaxRadius) : ring.MaxRadius;
+            ring.Headwind = along;
+            ring.Swell = Mathf.Clamp(energy / Mathf.Max(ring.Thrust, 1f), 1f, 6f);
+            ring.Swollen = Mathf.Lerp(ring.Limit, Mathf.Max(most, ring.Limit), blown);
+        }
+
+        private const double SwollenHold = 2.5;
+
+        /// <summary>The gas swells from where it stands still beside the craft (its speed through the air is the wind's) and fully once it has slowed to this share of it.</summary>
+        private const float SwellFull = 0.4f;
+
+        /// <summary>A blast wave comes to its widest at full speed, not ever slower as in Widen: aimed this much further, and held there.</summary>
+        private const float SwellReach = 1.35f;
+
+        /// <summary>0: still pushing into the wind; 1: drifting with the air (relative: its speed through it).</summary>
+        private static float Drifting(PlumeRing ring, float relative)
+        {
+            return ring.Swollen <= ring.Limit ? 0f : 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(SwellFull, 1f, relative / Mathf.Max(ring.Headwind, 1f)));
+        }
+
+        private static float Widest(PlumeRing ring, float relative)
+        {
+            return Mathf.Lerp(ring.Limit, Mathf.Max(ring.Swollen, ring.Limit), Drifting(ring, relative));
+        }
+
+        /// <summary>The radius after dt of a ring's gas now this wide, moving at this speed through the air.</summary>
+        private static float Widen(PlumeRing ring, float radius, float relative, float density, float dt)
+        {
+            var drifting = Drifting(ring, relative);
+            if (drifting <= 0f)
+            {
+                return Widen(radius, ring.Limit, ring.RadialSpeed, ring.Thrust, density, dt);
+            }
+
+            var widest = Mathf.Lerp(ring.Limit, ring.Swollen, drifting);
+            var next = Widen(radius, widest * Mathf.Lerp(1f, SwellReach, drifting), ring.RadialSpeed, ring.Thrust * Mathf.Lerp(1f, ring.Swell, drifting), density, dt);
+            return Mathf.Max(radius, Mathf.Min(widest, next));
+        }
+
+        /// <summary>
         /// The radius after dt: dr/dt = (1 − r/R) / (1/w + 2r/B). At the nozzle the gas spreads at its
         /// own speed w; the wider it is, the more air it has to push aside (B = √(thrust / air density):
         /// a blast wave around a line); it stops at the radius R the still air allows. In vacuum only
@@ -1884,7 +2221,7 @@ namespace VacuumPlumes
             var h = dt / substeps;
             for (var i = 0; i < substeps; i++)
             {
-                var next = Widen(ring.Radius, ring.Limit, ring.RadialSpeed, ring.Thrust, density, h);
+                var next = Widen(ring, ring.Radius, (ring.Velocity - air).magnitude, density, h);
                 ring.Velocity = air + Brake(ring.Velocity - air, ring.Velocity - nozzleVelocity, ref ring.Mass, ring.Length, ring.Facing, ring.Radius, next, density, h);
                 ring.Position += ring.Velocity * h;
                 ring.Travelled += (ring.Velocity - nozzleVelocity).magnitude * h;
@@ -1922,7 +2259,9 @@ namespace VacuumPlumes
             cap.Softness = front.Softness;
             cap.Beam = front.Beam;
             cap.Fading = front.Fading;
+            cap.SunShare = front.SunShare;
             cap.Facing = front.Facing;
+            cap.BlownAs(front);
             cap.MaxRadius = front.MaxRadius;
             cap.Limit = front.Limit;
             cap.Share = width;

@@ -20,8 +20,8 @@ MonoBehaviour:
   _loadPriority: 1000
   _name: Vacuum Plumes
   _otherAssets:
-  - {fileID: 4800000, guid: 139f0f8b14a04f02b70feb7ed6055ecc, type: 3}
   - {fileID: 4800000, guid: e8f8ce45528344ea84aa775750da8230, type: 3}
+  - {fileID: 4800000, guid: 139f0f8b14a04f02b70feb7ed6055ecc, type: 3}
   _prefabs: []
   _steamDescription: 
   _steamLanguage: English

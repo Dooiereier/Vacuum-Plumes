@@ -73,6 +73,8 @@ namespace Assets.Scripts
 
         public NumericSetting<float> ColourTint { get; private set; }
 
+        public NumericSetting<float> DuskColours { get; private set; }
+
         public EnumSetting<PlumeQuality> Quality { get; private set; }
 
         public NumericSetting<float> LowTrail { get; private set; }
@@ -188,7 +190,7 @@ namespace Assets.Scripts
                 .SetDefault(0.4f);
 
             this.Turbulence = this.CreateNumeric<float>("Turbulence", 0f, 1f, 0.05f, "Turbulence")
-                .SetDescription("Billows and torn edges in exhaust that the wind blows back: a boostback or a braking burn. Drifts off with the air. 0: smooth. Takes up to a few milliseconds a frame close by. Needs Low Resolution.")
+                .SetDescription("How much the air tears at the smoke of a climbing rocket: rough edges that become a cloud further behind, up to about 80 to 100 km on Earth. 0: smooth. Takes a few milliseconds a frame. Needs Low Resolution. Smoke of a boostback or braking burn always billows.")
                 .SetDisplayFormatter(x => $"{x:0.##}")
                 .SetDefault(1f);
 
@@ -236,6 +238,11 @@ namespace Assets.Scripts
                 .SetDescription("0 is neutral white (sunlit ice and soot); below 0 bluer, above 0 warmer.")
                 .SetDisplayFormatter(x => x == 0f ? "White" : (x < 0f ? $"Blue {-x:0.##}" : $"Warm {x:0.##}"))
                 .SetDefault(0f);
+
+            this.DuskColours = this.CreateNumeric<float>("Dusk Colours", 0f, 2f, 0.05f, "DuskColours")
+                .SetDescription("At dusk and dawn, sunlight that came low over the planet colours the smoke: red and orange low down, gold and white to pale blue higher up. 0 keeps it white, 100 % is about as the eye sees it, more is deeper, as in photos.")
+                .SetDisplayFormatter(x => $"{100f * x:0} %")
+                .SetDefault(1f);
 
             this.Quality = this.CreateEnum<PlumeQuality>("Quality", "Quality")
                 .SetDescription("How finely the plumes are drawn, and rings kept (Low 96, Medium 160, High 256). With Low Resolution on: Low and Medium at a quarter of the screen's width and height (Medium with twice the samples) and large clouds of blown-back gas at an eighth; High at half, and at a quarter when large. Off: 12, 20 or 32 samples per pixel. Higher is sharper and costs more graphics time.")

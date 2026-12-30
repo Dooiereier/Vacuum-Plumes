@@ -158,10 +158,16 @@ namespace VacuumPlumes
             {
                 var visible = !ModApi.Flight.MapView.MapViewManagers.IsMapViewActive;
                 var crafts = visible ? this.FindCrafts() : null;
+                this._clouds.Clear();
+                foreach (var plume in this._plumes)
+                {
+                    plume.FindClouds(this._clouds);
+                }
+
                 foreach (var plume in this._plumes)
                 {
                     var nozzles = plume.Group.Nozzles;
-                    plume.BuildMesh(visible, (float)this._now, crafts, nozzles.Count > 0 ? nozzles[0].Craft : null);
+                    plume.BuildMesh(visible, (float)this._now, crafts, nozzles.Count > 0 ? nozzles[0].Craft : null, this._clouds);
                 }
 
                 this._meetings?.Build(visible);
@@ -174,6 +180,7 @@ namespace VacuumPlumes
             }
         }
 
+        private readonly List<PlumeCloud> _clouds = new List<PlumeCloud>();
         private readonly CraftShapes _shapes = new CraftShapes();
         private bool _shapesFailed;
 
@@ -439,6 +446,14 @@ namespace VacuumPlumes
                 GameDensity = (float)craft.AtmosphereSample.AirDensity,
             };
             this.ReadSun(craft, ref frame);
+            frame.DuskColours = settings.DuskColours.Value;
+            if (air != null && air.HasPhysicsAtmosphere)
+            {
+                frame.AirHeight = (float)air.ScaleHeight;
+                frame.AirGround = (float)air.SurfaceAirDensity;
+            }
+
+            PlumeDusk.Set(frame);
             this._lastFrame = frame;
 
             var from = craft.Transform.position;

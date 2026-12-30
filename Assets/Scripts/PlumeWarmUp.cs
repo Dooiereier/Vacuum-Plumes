@@ -49,7 +49,12 @@ namespace VacuumPlumes
                     }
 
                     commands.SetRenderTarget(low);
-                    draws += Draw(commands, Pieces(), PlumeShader.Material, 0, 1);
+                    draws += Draw(commands, Pieces(), PlumeShader.Material, PlumeLowRes.FillNear, PlumeLowRes.FillInside);
+                    if (version == 0)
+                    {
+                        draws += Draw(commands, Pieces(), PlumeShader.Material, 0, 1);
+                    }
+
                     commands.SetRenderTarget(new RenderTargetIdentifier[] { low, front }, low);
                     draws += Draw(commands, Pieces(), PlumeLowRes.WithCraft(PlumeShader.Material, false), PlumeLowRes.FillBothNear, PlumeLowRes.FillBothInside);
                     draws += Draw(commands, Pieces(), PlumeLowRes.WithCraft(PlumeShader.Material, true), PlumeLowRes.FillBothNear, PlumeLowRes.FillBothInside);

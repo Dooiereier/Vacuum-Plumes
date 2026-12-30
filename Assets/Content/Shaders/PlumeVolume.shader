@@ -34,7 +34,7 @@ Shader "VacuumPlumes/PlumeVolume"
     CGINCLUDE
             #include "UnityCG.cginc"
 
-            // PlumePieces writes the same layout: six rows per piece, constants after the index table.
+            // PlumePieces writes the same layout: eight rows per piece, constants after the index table.
             #define INDEX_SIZE 64.0
             #define CONSTANTS 64.0
             // Step length: this share of the local radius (up to twice that along the axis), at least VIEW_SHARE of the distance from
@@ -62,6 +62,11 @@ Shader "VacuumPlumes/PlumeVolume"
             // The gas reaches at most this many radii from the axis (PlumePieces.Reach).
             #define REACH 2.2
             #define HARD_STEPS 64
+            #ifdef PLUME_EDDIES
+            // Looking along a blown-back cloud takes more of its short steps: with 64 the last ones were stretched, which showed as bands.
+            #undef HARD_STEPS
+            #define HARD_STEPS 100
+            #endif
             // The shell and core are thinner than the sample spacing: the march adds up exactly how
             // much of them each line of sight crosses between two samples (Between).
             // Jellyfish shape: its shell, inner gas and core against the plain plume's, the glow around the edge and the cone near the engine.
@@ -104,8 +109,8 @@ Shader "VacuumPlumes/PlumeVolume"
             // that texture, with the scene's own full-resolution depth test.
             // _Low holds the light (r), what shows × how much further away than the engine it is (g, in
             // DEPTH_UNIT; from the camera itself, half precision rounded it by 50 m at 100 km: a craft
-            // in the gas showed through in specks) and the smoke (b; a
-            // stays 0, so filling only adds up): the depth test is done where the light comes from, not at the box, whose corners reach far past the gas
+            // in the gas showed through in specks) and the smoke (b), and a: the light
+            // times the colour of the sunlight there (Dusk): the depth test is done where the light comes from, not at the box, whose corners reach far past the gas
             // (a planet's edge inside the box let the plume shine through it).
             #define DEPTH_UNIT 1e5
             #define SHOWN 0.15   // the light on screen per unit of gas crossed
@@ -121,6 +126,11 @@ Shader "VacuumPlumes/PlumeVolume"
             float4 _FarLow_TexelSize;
             float4 _SmokeColour;   // the smoke as lit now (linear); a: the most it can hide
             float4 _HullOrigin;
+            // Low sunlight (PlumeDusk.cs). The planet's centre, w: its radius. Towards the sun, w: how strong the colours are. The air: x: depth
+            // of a ray that touches the ground, y: height (m) over which that falls, z: how far around its lowest point its air lies.
+            float4 _DuskPlanet;
+            float4 _DuskSun;
+            float4 _DuskAir;
             float4 _HullD;
             float4 _HullE1;
             float4 _HullE2;
@@ -372,7 +382,9 @@ Shader "VacuumPlumes/PlumeVolume"
             // Its own shader version (PlumeLowRes.Fill): as a mere branch it made every other plume a tenth slower.
             // Turbulence in exhaust blown back by the wind (PlumeEddies): noise fixed in the air, one tile
             // _EddySize metres, in two layers around _EddyFirst and _EddySecond that slide past each other.
-            #define EDDY_STEP 0.8          // steps this much shorter in turbulent gas
+            float _EddyStep;               // steps this much shorter in turbulent gas: finer in a cloud blown back, whose folds are sharper (PlumeEddies.Set)
+            #define EDDY_STEP _EddyStep
+            float _EddyFolds;              // 1: folded sheets with hollows (a cloud blown back), 0: filled puffs (a trailing plume that became a cloud)
             #define EDDY_SKIN -0.08        // keep the light the same as without
             #define EDDY_GAS -0.2
             // Billows (a tile has 6 of them) finer than the steps can't be sampled: every line of sight met others, which showed as
@@ -381,6 +393,16 @@ Shader "VacuumPlumes/PlumeVolume"
             #define EDDY_UNTIL 1.8
             #define EDDY_REST 0.1
             #define EDDY_SPREAD 0.25       // ...and the ragged edge they made becomes a soft one, this much wider (radii)
+            // The gas lies in folded sheets: bright where the noise is near its middle (this wide), nearly dark between them;
+            // more of it in the skin than inside; and how much more the edge and the creases stand out than in plain noise.
+            #define EDDY_VEIN 0.12
+            #define EDDY_HOLLOW 0.05
+            #define EDDY_SHEET 1.7
+            #define EDDY_INSIDE 0.45
+            #define EDDY_OUTSIDE 1.7
+            #define EDDY_EDGE 1.6
+            #define EDDY_CREASE 1.3
+            #define EDDY_FINER 1.5         // the finer layer fades out as if its billows were this many times smaller
             sampler3D _EddyNoise;
             float _EddySize;
             float4 _EddyFirst;
@@ -403,18 +425,37 @@ Shader "VacuumPlumes/PlumeVolume"
                 return lerp(1.0, EDDY_REST, smoothstep(EDDY_FROM, EDDY_UNTIL, 6.0 * step / _EddySize));
             }
 
+            // The finer layer; where the steps are too long for it, the value (0.6) that gives all it is used for about its mean.
+            float4 FinerEddies(float3 p, float scale, float step)
+            {
+                return lerp(0.6, SecondEddies(p, scale), Held(EDDY_FINER * step));
+            }
+
+            // The place among the folded sheets, in their widths from the middle of one, from a noise of the large and of the finer layer.
+            float2 Folds(float large, float fine)
+            {
+                return (float2(large, fine) - 0.5) / float2(EDDY_VEIN, 1.5 * EDDY_VEIN);
+            }
+
+            // How bright the folded sheets are there.
+            float Sheets(float large, float fine)
+            {
+                float2 off = Folds(large, fine);
+                off = exp(-off * off);
+                return EDDY_HOLLOW + EDDY_SHEET * off.x * (0.4 + 1.2 * off.y);
+            }
+
             // A noise folded into round billows with sharp creases between them.
             float Billow(float noise)
             {
                 return sqrt(saturate(abs(2.0 * noise - 1.0) * 2.2)) - 0.72;
             }
 
-            // How bright the cloud's skin is at p: light on the billows, dark in the creases.
-            float Skin(float3 p, float turbulent)
+            // What SkinBetween needs of the skin at p (a: FirstEddies there).
+            float3 SkinAt(float3 p, float4 a, float step)
             {
-                float4 a = FirstEddies(p);
-                float4 b = SecondEddies(p + (a.xyz - 0.5) * 0.1 * _EddySize, 3.0);
-                return exp(turbulent * (1.15 * (3.2 * (a.z - 0.5) + 1.5 * Billow(a.w) + 1.1 * Billow(b.x)) + EDDY_SKIN));
+                float4 b = FinerEddies(p + (a.xyz - 0.5) * 0.1 * _EddySize, 3.0, step);
+                return float3(Folds(a.z, b.y), 1.15 * (3.2 * (a.z - 0.5) + EDDY_CREASE * (1.5 * Billow(a.w) + 1.1 * Billow(b.x))) + EDDY_SKIN);
             }
             #endif
 
@@ -558,8 +599,8 @@ Shader "VacuumPlumes/PlumeVolume"
                 float pixel;
                 float released;  // when this gas left the nozzle
                 #ifdef PLUME_EDDIES
-                float3 at;       // the place, and how turbulent its gas is
-                float turbulent;
+                float turbulent; // how turbulent its gas is
+                float3 skin;     // place among the skin's folded sheets (Folds), and its billows
                 #endif
                 float4 lobe;     // LobesAt
                 float3 wisp;     // place across the plume in the gas's own frame, and how strong its wisps are
@@ -583,6 +624,23 @@ Shader "VacuumPlumes/PlumeVolume"
                 bool flat = abs(dg) < 0.01;
                 return flat ? exp(-m * m) : 0.8862269 * (e1 - e0) / (flat ? 1.0 : dg);
             }
+
+            #ifdef PLUME_EDDIES
+            // How bright the cloud's skin is between two samples (Thin.skin): light on the billows, dark in the creases. A folded
+            // sheet is thinner than a step: read at one place per step, each line of sight hit or missed it: stripes when looking
+            // along the cloud. In a straight line from a to b it is exp(-(A s^2 + 2 B s + C)), which adds up exactly.
+            float SkinBetween(float3 a, float3 b, float turbulent)
+            {
+                float2 d = b.xy - a.xy;
+                float A = max(dot(d, d), 1e-4);
+                float B = dot(a.xy, d);
+                float root = sqrt(A);
+                float both = 0.8862269 / root * exp(min(B * B / A - dot(a.xy, a.xy), 0.0)) * (Erf((A + B) / root) - Erf(B / root));
+                float large = GaussMean(a.x, b.x, Erf(a.x), Erf(b.x));
+                float sheets = lerp(1.0, EDDY_HOLLOW + EDDY_SHEET * (0.4 * large + 1.2 * both), _EddyFolds);
+                return lerp(1.0, sheets, turbulent) * 0.5 * (exp(turbulent * a.z) + exp(turbulent * b.z));
+            }
+            #endif
 
             // Integral over a step of length L of exp(-g^2), with g (distance in widths) and its rates
             // gp known at both ends. Where g turns within the step (the line of sight grazing the
@@ -631,6 +689,10 @@ Shader "VacuumPlumes/PlumeVolume"
                 float dw = (b.w - a.w) / L;
                 // No curve either where the width changes a lot over the step.
                 float curved = (1.0 - smoothstep(0.75, 1.25, L / (a.S + b.S))) * smoothstep(0.2, 0.5, min(a.w, b.w) / max(a.w, b.w));
+                #ifdef PLUME_EDDIES
+                // Nor at a billowing edge: its slope at the samples leaves the billows out, which put false outlines where the samples fell.
+                curved *= 1.0 - saturate(a.turbulent + b.turbulent);
+                #endif
                 float shell = A * min(GaussStep(g0, g1, (a.fp - g0 * dw) / a.w, (b.fp - g1 * dw) / b.w, L, curved), LIMB_CAP * 1.7724539 * w);
                 bool streaks = abs(_StreakCount) >= 0.5 && _StreakStrength > 0.0;
                 bool lobes = a.lobe.y + b.lobe.y > 1e-4;
@@ -647,7 +709,7 @@ Shader "VacuumPlumes/PlumeVolume"
                 #ifdef PLUME_EDDIES
                     if (turbulent > 0.0)
                     {
-                        shell *= Skin(lerp(a.at, b.at, at), turbulent * Held(L));
+                        shell *= lerp(1.0, EDDY_OUTSIDE, turbulent) * SkinBetween(a.skin, b.skin, turbulent * Held(L));
                     }
                 #endif
 
@@ -781,7 +843,7 @@ Shader "VacuumPlumes/PlumeVolume"
                 float lump = max(rough, 0.0) * saturate(age / 2.0);
                 #ifdef PLUME_EDDIES
                 float turbulent = saturate(-rough);
-                th.at = p;
+                th.skin = 0.0;
                 th.turbulent = turbulent;
                 #endif
                 float n1 = 0.5;
@@ -841,10 +903,17 @@ Shader "VacuumPlumes/PlumeVolume"
                 {
                     float held = turbulent * Held(step);
                     // The edge bulges in and out in three dimensions, and the gas inside comes in clumps.
-                    float4 a = FirstEddies(p);
-                    float4 b = SecondEddies(p + (a.x - 0.5) * 0.15 * _EddySize, 2.0);
-                    shape *= 1.0 + held * clamp(1.15 * (a.x - 0.5) + 0.6 * (abs(2.0 * b.x - 1.0) - 0.28), -0.5, 0.6);
-                    inLobe *= exp(held * (5.0 * (a.y - 0.5) + 2.8 * (b.y - 0.5) + EDDY_GAS));
+                    float3 churn = Ring(ug, k.row + 7.0, k.n).xyz;   // how far the layers have slid (PlumeRing.Churn)
+                    float4 a = FirstEddies(p - churn);
+                    float4 b = FinerEddies(p + churn + (a.x - 0.5) * 0.15 * _EddySize, 2.0, step);
+                    th.skin = SkinAt(p + churn, a, step);
+                    float bulge = EDDY_EDGE * (1.15 * (a.x - 0.5) + 0.6 * (abs(2.0 * b.x - 1.0) - 0.28));
+
+                    // In a trailing plume the edge starts with small ripples (the finer billows) and only gets the large waves further
+                    // downstream: at once, one of those stood out as a step in an edge that was still smooth.
+                    float ripple = EDDY_EDGE * (0.5 * turbulent * (a.x - 0.5) + 0.35 * (abs(2.0 * b.x - 1.0) - 0.28));
+                    shape *= 1.0 + held * clamp(lerp(lerp(ripple, bulge, turbulent * turbulent), bulge, _EddyFolds > 0.5 ? 1.0 : 0.0), -0.6, 0.8);
+                    inLobe *= exp(held * (5.0 * (a.y - 0.5) + 2.8 * (b.y - 0.5) + EDDY_GAS)) * lerp(1.0, Sheets(a.y, b.y), held * _EddyFolds) * lerp(1.0, EDDY_INSIDE, turbulent * _EddyFolds);
                 }
                 #endif
 
@@ -901,7 +970,7 @@ Shader "VacuumPlumes/PlumeVolume"
                 th.lobe = lobe;
                 th.w = max(thick, pixel);
                 #ifdef PLUME_EDDIES
-                float spread = EDDY_SPREAD * R * turbulent * (1.0 - Held(step));
+                float spread = turbulent * max(EDDY_SPREAD * R * (1.0 - Held(step)), 0.5 * step);   // never sharper than the steps can follow
                 th.w = sqrt(th.w * th.w + spread * spread);
                 #endif
                 th.A = lerp(1.0, JELLY_EDGE, jelly.y) * _ShellBrightness * (SHELL_REF / thickness) * max(0.0, 1.0 + lump * 0.6 * (n2 - 0.5)) * wLight * thick / th.w;
@@ -993,17 +1062,42 @@ Shader "VacuumPlumes/PlumeVolume"
                 return _LightLimit > 0.0 ? _LightLimit * (1.0 - exp(-light * SHOWN / _LightLimit)) / SHOWN : light;
             }
 
+            // How much air the sunlight crossed on its way to p: 0 with the sun well up, 1 once it comes past the planet's edge, and the
+            // depth of the air it crossed on top of that. One number per spot, stored in _Low's a (times the light), so that places blend.
+            float Dusk(float3 p)
+            {
+                float3 toCentre = _DuskPlanet.xyz - p;
+                float along = dot(toCentre, _DuskSun.xyz);
+                float low = smoothstep(-_DuskAir.z, _DuskAir.z, along);
+                float over = length(toCentre - _DuskSun.xyz * along) - _DuskPlanet.w;
+                return low * (1.0 + min(_DuskAir.x * exp(min(-over / _DuskAir.y, 5.0)), 8.0));
+            }
+
+            // Its colour: white, a little blue high up (the ozone takes out some yellow), then gold, orange and red. As bright as white in its
+            // strongest colour: how dark it gets is in the rings' light.
+            float3 Hue(float dusk)
+            {
+                float3 blue = lerp(1.0, float3(0.80, 0.92, 1.0), saturate(dusk));
+                // (Never quite red: the rest of the sky, and light that bounced around in the air, adds a little of every colour.)
+                float depth = 3.0 * (1.0 - exp(-max(dusk - 1.0, 0.0) / 3.0));
+                float3 left = blue * exp(-depth * float3(0.5, 1.0, 1.9)) + 0.02;
+                left /= max(left.r, max(left.g, left.b));
+
+                // Up to 1 from white to these colours, above that deeper ones, as cameras show them.
+                return _DuskSun.w <= 1.0 ? lerp(1.0, left, _DuskSun.w) : pow(left, _DuskSun.w);
+            }
+
             // Light (limited) and smoke as a colour to add and (a) how much of what is behind to hide.
-            float4 Finish(float light, float smoke)
+            float4 Finish(float light, float smoke, float3 hue)
             {
                 float most = max(_SmokeColour.a, 0.01);
                 float hide = smoke > 0.0 ? most * (1.0 - exp(-smoke / most)) : 0.0;
                 float left = lerp(LeftAt(length(_Engine.xyz - _WorldSpaceCameraPos) - _Engine.w), 1.0, _EngineGone);
-                return left * float4(_Color.rgb * _PlumeTint.rgb * light * SHOWN + _SmokeColour.rgb * _PlumeTint.rgb * hide, hide);
+                return left * float4(_Color.rgb * hue * _PlumeTint.rgb * light * SHOWN + _SmokeColour.rgb * _PlumeTint.rgb * hide, hide);
             }
 
             // A low-resolution texture scaled up softly: a bicubic B-spline in four bilinear reads.
-            float3 LowSmooth(sampler2D low_, float2 n, float2 uv)
+            float4 LowSmooth(sampler2D low_, float2 n, float2 uv)
             {
                 float2 p = uv * n - 0.5;
                 float2 whole = floor(p);
@@ -1025,8 +1119,8 @@ Shader "VacuumPlumes/PlumeVolume"
                     g1 = 0.5;
                 }
 
-                float3 low = g0.x * tex2Dlod(low_, float4(a.x, a.y, 0.0, 0.0)).rgb + g1.x * tex2Dlod(low_, float4(b.x, a.y, 0.0, 0.0)).rgb;
-                float3 high = g0.x * tex2Dlod(low_, float4(a.x, b.y, 0.0, 0.0)).rgb + g1.x * tex2Dlod(low_, float4(b.x, b.y, 0.0, 0.0)).rgb;
+                float4 low = g0.x * tex2Dlod(low_, float4(a.x, a.y, 0.0, 0.0)) + g1.x * tex2Dlod(low_, float4(b.x, a.y, 0.0, 0.0));
+                float4 high = g0.x * tex2Dlod(low_, float4(a.x, b.y, 0.0, 0.0)) + g1.x * tex2Dlod(low_, float4(b.x, b.y, 0.0, 0.0));
                 return g0.y * low + g1.y * high;
             }
 
@@ -1062,7 +1156,8 @@ Shader "VacuumPlumes/PlumeVolume"
                 #endif
 
                 float2 uv = i.screenPos.xy / max(i.screenPos.w, 1e-6);
-                float3 low = LowSmooth(_Low, _Low_TexelSize.zw, uv);
+                float4 low = LowSmooth(_Low, _Low_TexelSize.zw, uv);
+                float3 hue = _DuskSun.w > 0.0 ? Hue(low.w / max(low.x, 1e-6)) : 1.0;
                 float shown = low.x + low.z / SHOWN;
                 float away = DepthFrom(ro) + low.y / max(shown, 1e-6) * DEPTH_UNIT;
                 if (shown < 1e-5)
@@ -1082,11 +1177,11 @@ Shader "VacuumPlumes/PlumeVolume"
                 }
 
                 #ifndef PLUME_CRAFT
-                return Finish(light, low.z);
+                return Finish(light, low.z, hue);
                 #else
                 if (!split)
                 {
-                    return Finish(light, low.z);
+                    return Finish(light, low.z, hue);
                 }
 
                 // This box's layer: the gas between two planes. Counted from the camera, so over a craft
@@ -1095,7 +1190,7 @@ Shader "VacuumPlumes/PlumeVolume"
                 float3 reach = i.reach;
                 int layer = (int)round(i.row);
                 int last = (int)round(_Crafts);
-                float3 front = LowSmooth(_Front, _Low_TexelSize.zw, uv);
+                float3 front = LowSmooth(_Front, _Low_TexelSize.zw, uv).rgb;
                 float a = layer == 0 ? 0.0 : saturate(front[max(layer - 1, 0)] / shown);
                 float b = layer == last ? 1.0 : saturate(front[min(layer, 2)] / shown);
                 if (b - a < 1e-4)
@@ -1116,7 +1211,7 @@ Shader "VacuumPlumes/PlumeVolume"
                 float hideA = left * most * (1.0 - exp(-low.z * a / most));
                 float hideB = left * most * (1.0 - exp(-low.z * b / most));
                 float clear = 1.0 / max(1.0 - hideA, 0.02);
-                return clear * float4(left * _Color.rgb * _PlumeTint.rgb * (lightB - lightA) * SHOWN + _SmokeColour.rgb * _PlumeTint.rgb * (hideB - hideA), hideB - hideA);
+                return clear * float4(left * _Color.rgb * hue * _PlumeTint.rgb * (lightB - lightA) * SHOWN + _SmokeColour.rgb * _PlumeTint.rgb * (hideB - hideA), hideB - hideA);
                 #endif
             }
 
@@ -1146,7 +1241,7 @@ Shader "VacuumPlumes/PlumeVolume"
                 float2 screen = fill ? _PlumeFill.xy : _ScreenParams.xy;
                 Piece k = ReadPiece(round(i.row));
                 #ifdef PLUME_EDDIES
-                k.steps /= Ring(0.5 * k.n, k.row + 2.0, k.n).z < 0.0 ? EDDY_STEP : 1.0;
+                k.steps *= Ring(0.5 * k.n, k.row + 2.0, k.n).z < 0.0 ? 1.25 / EDDY_STEP : 1.0;
                 #endif
                 k.steps = min(k.steps * fine, (float)HARD_STEPS);
                 float3 ro = fill ? _PlumeEye.xyz : _WorldSpaceCameraPos;
@@ -1211,9 +1306,10 @@ Shader "VacuumPlumes/PlumeVolume"
                 if (fill)
                 {
                     // The billows are finer than the steps, so every pixel misses others: the noise showed as a grid. Four
-                    // evenly spread offsets in each two by two pixels instead, which LowSmooth averages (_LowEven).
+                    // evenly spread offsets in each two by two pixels instead, which LowSmooth averages (_LowEven), all four moved a
+                    // little for each pixel: exactly the same four everywhere left faint regular stripes.
                     float2 odd = fmod(floor(pixel), 2.0);
-                    jitter = frac(0.25 * (2.0 * odd.x + 3.0 * odd.y - 4.0 * odd.x * odd.y + 0.5) + k.offset);
+                    jitter = frac(0.25 * (jitter + 2.0 * odd.x + 3.0 * odd.y - 4.0 * odd.x * odd.y) + k.offset);
                 }
                 #endif
 
@@ -1249,6 +1345,9 @@ Shader "VacuumPlumes/PlumeVolume"
                 int net = max(2, (int)(NET_SHARE * k.steps));
                 Thin before = th;
                 float tBefore = t0;
+                #ifdef PLUME_EDDIES
+                bool jumped = empty >= dt;
+                #endif
 
                 // One sample more than steps: it closes the last stretch of the thin parts, exactly
                 // at the end of the line, so none is lost or counted twice at the cameras' split.
@@ -1288,6 +1387,17 @@ Shader "VacuumPlumes/PlumeVolume"
                     // Coarser further from the camera; the last steps always cover the rest of the
                     // path, so no ray stops short.
                     dt = max(dt, min(viewShare * t, across1) / fine);
+                    #ifdef PLUME_EDDIES
+                    // A jump over empty space ends at the same place for every pixel: their samples would lie at the same depths
+                    // from there on, which showed as rings in the turbulence. The first step in the gas spreads them again.
+                    bool jump = empty >= dt;
+                    if (jumped && !jump)
+                    {
+                        dt *= 0.1 + 0.9 * jitter;
+                    }
+
+                    jumped = jump;
+                    #endif
                     int left = steps - 1 - s;
                     if (left > 0 && left <= net)
                     {
@@ -1303,13 +1413,21 @@ Shader "VacuumPlumes/PlumeVolume"
                     previous = dt;
                 }
 
+                // The colour of the sunlight where most of what shows lies on this line of sight.
+                float dusk = 0.0;
+                if (_DuskSun.w > 0.0 && sum > 1e-6)
+                {
+                    float3 middle = ro + rd * (moment / (sum + hidden / SHOWN));
+                    dusk = sum * Dusk(middle) * Ring(IndexOf(k, dot(middle - k.origin, k.d)), k.row + 7.0, k.n).w;
+                }
+
                 // Filling: only the gas; the colour comes when it is shown.
                 if (fill)
                 {
-                    return float4(sum, (moment * along - DepthFrom(ro) * (sum + hidden / SHOWN)) / DEPTH_UNIT, hidden, 0.0);
+                    return float4(sum, (moment * along - DepthFrom(ro) * (sum + hidden / SHOWN)) / DEPTH_UNIT, hidden, dusk);
                 }
 
-                return Finish(Limited(sum), hidden);
+                return Finish(Limited(sum), hidden, _DuskSun.w > 0.0 ? Hue(dusk / max(sum, 1e-6)) : 1.0);
             }
 
             float4 fragNear(v2f i, out float depth : SV_Depth) : SV_Target
@@ -1447,6 +1565,50 @@ Shader "VacuumPlumes/PlumeVolume"
             #pragma fragment fragFillInside
             #pragma multi_compile_local _ PLUME_ONE
             #pragma multi_compile_local PLUME_CRAFT
+            #pragma multi_compile _ PLUME_EDDIES
+            #pragma multi_compile _ PLUME_WALL
+            #pragma target 3.5
+            ENDCG
+        }
+
+        // Filling without craft in the plume: all four numbers add up. The near sides of the pieces' boxes...
+        Pass
+        {
+            Tags { "LightMode" = "PlumeFill" }
+            Blend One One
+            ZWrite Off
+            ZTest LEqual
+            // Depth clamp instead of clipping at the camera's near and far planes: Juno splits the
+            // view between two cameras at about 10 km, and a box face cut off by either camera's
+            // plane left pixels that neither camera marched. Plume() limits the march itself.
+            ZClip False
+            Cull Back
+
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragNear
+            #pragma multi_compile _ PLUME_EDDIES
+            #pragma multi_compile _ PLUME_WALL
+            #pragma target 3.5
+            ENDCG
+        }
+
+        // ...and the far sides of those the camera is inside of.
+        Pass
+        {
+            Tags { "LightMode" = "PlumeFill" }
+            Blend One One
+            ZWrite Off
+            ZTest LEqual
+            // Depth clamp instead of clipping at the camera's near and far planes: Juno splits the
+            // view between two cameras at about 10 km, and a box face cut off by either camera's
+            // plane left pixels that neither camera marched. Plume() limits the march itself.
+            ZClip False
+            Cull Front
+
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragInside
             #pragma multi_compile _ PLUME_EDDIES
             #pragma multi_compile _ PLUME_WALL
             #pragma target 3.5

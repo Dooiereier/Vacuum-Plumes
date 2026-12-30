@@ -25,11 +25,32 @@ namespace VacuumPlumes
         public Vector3 Downwind;
         public float Toward = -1f;
 
+        /// <summary>How much of it is drawn as a cloud the wind blows back, by Toward: fixed at release, so gas keeps its look whatever the craft does later.</summary>
+        public float Cloudy;
+
+        /// <summary>How turbulent the air makes it (0..1), at release (PlumeEddies.TurbulentAt).</summary>
+        public float Turbulent;
+
+        /// <summary>How turbulent the air rushing past makes the edge of a trailing plume (0..1), at release; and how much of that shows here now (EnginePlume.Mix).</summary>
+        public float Mixing;
+        public float Mixed;
+
+        /// <summary>How far (m) the two layers of its billows have slid from where they were at release, each its own way: they change shape by it (EnginePlume.Churned).</summary>
+        public Vector3 Churn;
+
         /// <summary>1: drawn as a cloud the wind blows back (EnginePlume.BlownBack), 0: as a trailing plume.</summary>
         public float Blown;
 
         /// <summary>How wide it really gets: as MaxRadius, with the wind the craft flies into pressing as well.</summary>
         public float Limit;
+
+        /// <summary>
+        /// How wide gas blown back by the wind gets once the wind has stopped it (EnginePlume.Swelling): from then on only still
+        /// air holds it. The wind's speed at release, and how much harder than its thrust the gas then pushes the air aside.
+        /// </summary>
+        public float Swollen;
+        public float Headwind;
+        public float Swell = 1f;
 
         /// <summary>The exhaust speed at release, for deciding when the ring has settled.</summary>
         public float ExhaustSpeed;
@@ -120,6 +141,35 @@ namespace VacuumPlumes
 
         /// <summary>Path length flown relative to the nozzle since release (which ring has overtaken which).</summary>
         public float Travelled;
+
+        /// <summary>How much of its light is the sun's (0..1); the rest is the flame's (PlumeDusk).</summary>
+        public float SunShare = 1f;
+
+        /// <summary>In a cloud's bent front: 2 where its pieces meet, 1 in between (PlumePieces.Split leaves those together).</summary>
+        public int Joint;
+
+        /// <summary>1: drawn as soft as a cloud's jet, no shell or beam (Soften).</summary>
+        public float Soft;
+
+        /// <summary>
+        /// Trailing gas of a burn that is also a cloud: as soft as the cloud's jet until it trails nearly straight. Shell and beam
+        /// coming in along with the plume made it seem to open up at once.
+        /// </summary>
+        public void Soften()
+        {
+            this.Soft = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(-0.98f, -0.8f, this.Toward));
+        }
+
+        /// <summary>For rings that stand in for others: what the wind did to that gas at its release.</summary>
+        public void BlownAs(PlumeRing like)
+        {
+            this.Toward = like.Toward;
+            this.Downwind = like.Downwind;
+            this.Headwind = like.Headwind;
+            this.Swollen = like.Swollen;
+            this.Turbulent = like.Turbulent;
+            this.Mixing = like.Mixing;
+        }
 
         /// <summary>Which burn released it (counts ignitions): gas of separate burns is drawn as separate plumes, never joined.</summary>
         public int Burn;

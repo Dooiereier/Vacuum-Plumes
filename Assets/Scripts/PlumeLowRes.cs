@@ -48,6 +48,8 @@ namespace VacuumPlumes
         // The shader's passes that fill both textures (light, and light in front of each craft).
         internal const int FillBothNear = 2;
         internal const int FillBothInside = 3;
+        internal const int FillNear = 4;
+        internal const int FillInside = 5;
 
         // The plume's material with the code for craft in the plume compiled in: for one craft, and for
         // more. Not the usual one, which would get slower by it. Two, as plumes with one and with more can be drawn in one frame.
@@ -333,8 +335,8 @@ namespace VacuumPlumes
                 commands.EnableShaderKeyword(WallKeyword);
             }
 
-            commands.DrawMesh(pieces, renderer.localToWorldMatrix, material, 0, both ? FillBothNear : 0, this._fill);
-            commands.DrawMesh(pieces, renderer.localToWorldMatrix, material, 0, both ? FillBothInside : 1, this._fill);
+            commands.DrawMesh(pieces, renderer.localToWorldMatrix, material, 0, both ? FillBothNear : FillNear, this._fill);
+            commands.DrawMesh(pieces, renderer.localToWorldMatrix, material, 0, both ? FillBothInside : FillInside, this._fill);
             commands.DisableShaderKeyword(EddiesKeyword);
             commands.DisableShaderKeyword(WallKeyword);
             commands.SetGlobalVector(FillId, Vector4.zero);

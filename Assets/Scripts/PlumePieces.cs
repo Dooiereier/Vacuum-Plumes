@@ -14,14 +14,15 @@ namespace VacuumPlumes
     /// </summary>
     public class PlumePieces
     {
-        public const int MaxPieces = 8;
+        public const int MaxPieces = 12;
         public const int Width = 256;
-        public const int RowsPerPiece = 7;
+        public const int RowsPerPiece = 8;
         public const int IndexSize = 64;
         private const float CloudFine = 0.5f;
 
         /// <summary>A new piece where the chain turns more than ~25° from the piece's chord.</summary>
         private const float SplitCos = 0.9f;
+        private const float CloudCos = 0.93f;
 
         /// <summary>The gas reaches at most this many radii from the axis (shell, lumps, and the shell widened to a sample step); PlumeVolume.shader's REACH.</summary>
         private const float Reach = 2.2f;
@@ -162,6 +163,7 @@ namespace VacuumPlumes
 
             var start = 0;
             var anchor = 0;
+            var ahead = Vector3.zero;
             for (var i = 1; i < chain.Count && this._starts.Count < MaxPieces - 1; i++)
             {
                 // Another burn: a plume of its own, no ring shared, no joint.
@@ -181,6 +183,18 @@ namespace VacuumPlumes
                     continue;
                 }
 
+                if (chain[i].Joint > 0)
+                {
+                    if (chain[i].Joint == 2)
+                    {
+                        this.AddPiece(start, i);
+                        start = i;
+                    }
+
+                    anchor = i;
+                    continue;
+                }
+
                 var stretch = chain[i].Position - chain[anchor].Position;
                 if (stretch.magnitude < Mathf.Max(0.1f * chain[anchor].DrawRadius, 1f))
                 {
@@ -188,10 +202,24 @@ namespace VacuumPlumes
                 }
 
                 var chord = chain[anchor].Position - chain[start].Position;
-                if (anchor - start >= 1 && chord.sqrMagnitude > 1e-6f && Vector3.Dot(chord.normalized, stretch.normalized) < SplitCos)
+                var bent = anchor - start >= 1 && chord.sqrMagnitude > 1e-6f && Vector3.Dot(chord.normalized, stretch.normalized) < SplitCos;
+
+                // A wide cloud that bends slowly takes its chord along: against its first direction too, or it stays one piece whose front
+                // lies far off its own line, which showed as a hard cone there.
+                if (anchor == start)
+                {
+                    ahead = stretch.normalized;
+                }
+                else if (chain[start].Blown > 0f && Vector3.Dot(ahead, stretch.normalized) < CloudCos)
+                {
+                    bent = true;
+                }
+
+                if (bent)
                 {
                     this.AddPiece(start, anchor);
                     start = anchor;
+                    ahead = stretch.normalized;
                 }
 
                 anchor = i;
@@ -264,11 +292,12 @@ namespace VacuumPlumes
                 var tangent = this._tangents[i];
                 this.Set(i, row, new Color(ring.Position.x, ring.Position.y, ring.Position.z, radius));
                 this.Set(i, row + 1, new Color(tangent.x, tangent.y, tangent.z, Mathf.Max(ring.DrawLight, 0f)));
-                this.Set(i, row + 2, new Color(ring.Age, ring.ReleaseTime, ring.Roughness, slope));
+                this.Set(i, row + 2, new Color(ring.Age, ring.ReleaseTime, ring.Mixed > 0f ? -ring.Mixed : ring.Roughness, slope));
 
                 // How far the craft has rolled since this gas left, from the piece's own side direction.
                 var turned = Mathf.Deg2Rad * Vector3.SignedAngle(Vector3.ProjectOnPlane(side, tangent), Vector3.ProjectOnPlane(ring.Side, tangent), tangent);
-                this.Set(i, row + 6, new Color(ring.CoreRadius, ring.Jelly, ring.Beam, ring.Fading));
+                this.Set(i, row + 7, new Color(ring.Churn.x, ring.Churn.y, ring.Churn.z, ring.SunShare));
+                this.Set(i, row + 6, new Color(ring.CoreRadius, ring.Jelly, ring.Beam * (1f - ring.Soft), Mathf.Max(ring.Fading, ring.Soft)));
                 this.Set(i, row + 5, new Color(Mathf.Cos(turned), Mathf.Sin(turned), this.WispsAt(chain, start, i, n, radius), ring.Softness));
 
                 // The lobes' angle × number, without jumps of a whole turn between neighbouring rings.
